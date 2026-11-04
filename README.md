@@ -13,8 +13,8 @@ With over 10 years of engineering experience across global Tier 1 suppliers and 
 * 🚗 **SDV MCU Architecture & Safety:** System-level hazard assessments (HARA), safety goals, ASIL decomposition, and diagnostic coverage strategies for core SDV MCUs.
 * 🛡️ **Functional Safety Analysis:** Quantitative/qualitative FMEDA, FTA, FMEA, WCCA, and diagnostic mechanisms to build fault-tolerant ECU designs (ISO 26262 ASIL B).
 * 📡 **Over-The-Air (OTA) Connectivity:** End-to-end OTA deployment lifecycle management across the NA market, cybersecurity/legal conformance, and system recovery strategies for ICE & EV platforms.
-* 📊 **Technical Program Management (TPM):** Leading cross-functional teams through end-to-end NPI lifecycles, manufacturing readiness (APQP/PPA), Tier 1/2 supplier alignment, and cost/risk controls ($1.5B VW LCD cluster delivery).
-* 🔌 **Hardware & Display Systems:** Full-lifecycle hardware design for OLED/LCD clusters, SoC/MCU interface validation (I²C, SPI, UART, USB, LVDS, CAN, Ethernet), and BOM optimization for mass production (11M+ units).
+* 📊 **Technical Program Management (TPM):** Leading cross-functional teams through end-to-end NPI lifecycles, manufacturing readiness (APQP/PPA), Tier 1/2 supplier alignment, and cost/risk controls ($1.5B / 11M+ units VW LCD cluster delivery).
+* 🔌 **Hardware & Display Systems:** Full-lifecycle hardware design for OLED/LCD clusters, SoC/MCU interface validation (I²C, SPI, UART, USB, LVDS, CAN, Ethernet), and BOM optimization for mass production.
 
 ---
 
