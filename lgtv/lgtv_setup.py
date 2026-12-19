@@ -11,12 +11,14 @@ import asyncio
 import ipaddress
 import json
 import socket
+import ssl
 import sys
 from pathlib import Path
 
+import websockets
 from bscpylgtv import WebOsClient
+from bscpylgtv.manifest import MANIFEST
 
-KEY_DB = str(Path.home() / ".bscpylgtv.sqlite")   # bscpylgtv's own key store
 KEY_JSON = Path.home() / ".lgtv_client_key.json"  # plain-text copy for you
 PORTS = (3000, 3001)
 
@@ -57,6 +59,64 @@ async def scan() -> list[str]:
     return [ip for ip, _ in found]
 
 
+class MemoryKeyStore:
+    """bscpylgtv writes the key back to its store after connecting; keep it in memory."""
+    def __init__(self, key):
+        self.key = key
+
+    async def get_key(self, ip):
+        return self.key
+
+    async def set_key(self, ip, key):
+        self.key = key
+
+
+def load_saved_key(ip: str):
+    try:
+        data = json.loads(KEY_JSON.read_text())
+        return data.get("client_key") if data.get("ip") == ip else None
+    except Exception:
+        return None
+
+
+async def raw_pair(ip: str, client_key=None, timeout: float = 90) -> str:
+    """Do the webOS register handshake ourselves and print every TV reply,
+    so a failure shows the TV's real reason instead of 'Unable to pair'."""
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    async with websockets.connect(f"wss://{ip}:3001", ssl=ctx,
+                                  ping_interval=None, max_size=None,
+                                  open_timeout=10) as ws:
+        await ws.send(json.dumps({
+            "type": "register", "id": "register_0",
+            "payload": {"forcePairing": False, "pairingType": "PROMPT",
+                        "manifest": MANIFEST,
+                        **({"client-key": client_key} if client_key else {})},
+        }))
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while True:
+            left = deadline - loop.time()
+            if left <= 0:
+                raise TimeoutError(f"no answer from the TV within {timeout:.0f}s")
+            msg = json.loads(await asyncio.wait_for(ws.recv(), left))
+            shown = {k: v for k, v in msg.items() if k != "payload"}
+            payload = msg.get("payload") or {}
+            if "client-key" in payload:
+                payload = {**payload, "client-key": "<hidden>"}
+            print(f"  TV -> {json.dumps({**shown, 'payload': payload}, ensure_ascii=False)}")
+            if msg.get("type") == "registered":
+                return msg["payload"]["client-key"]
+            if msg.get("type") == "error":
+                raise RuntimeError(f"TV refused pairing: {msg.get('error')}")
+            if payload.get("pairingType") in ("PIN", "LGSWITCH-PIN"):
+                pin = input("  Enter the PIN shown on the TV: ").strip()
+                await ws.send(json.dumps({"type": "request", "id": "register_1",
+                                          "uri": "ssap://pairing/setPin",
+                                          "payload": {"pin": pin}}))
+
+
 async def main():
     if len(sys.argv) > 1:
         candidates = [sys.argv[1]]
@@ -66,18 +126,23 @@ async def main():
             sys.exit("No host with port 3000/3001 open. Is the TV on and on this network?")
 
     for ip in candidates:
-        print(f"\nTrying {ip} (wss://{ip}:3001) - accept the prompt on the TV ...")
+        saved = load_saved_key(ip)
+        print(f"\nTrying {ip} (wss://{ip}:3001)"
+              + (" with saved key ..." if saved else
+                 " - watch the TV and choose Allow (허용) on the prompt ..."))
         try:
-            client = await WebOsClient.create(ip, ping_interval=None, states=[],
-                                              key_file_path=KEY_DB)
-            await asyncio.wait_for(client.connect(), 60)
+            key = await raw_pair(ip, saved)
         except Exception as e:
-            print(f"  not a webOS TV / pairing failed: {e!r}")
+            print(f"  pairing failed: {e}")
             continue
 
-        KEY_JSON.write_text(json.dumps({"ip": ip, "client_key": client.client_key}, indent=2))
+        KEY_JSON.write_text(json.dumps({"ip": ip, "client_key": key}, indent=2))
         KEY_JSON.chmod(0o600)
-        print(f"  Paired. Client key saved to {KEY_JSON} (and {KEY_DB})")
+        print(f"  Paired. Client key saved to {KEY_JSON}")
+
+        client = await WebOsClient.create(ip, ping_interval=None, states=[],
+                                          client_key=key, storage=MemoryKeyStore(key))
+        await asyncio.wait_for(client.connect(), 20)
 
         await client.send_message("Hello from Claude")
         print("  Toast sent.")
