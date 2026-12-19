@@ -22,6 +22,12 @@ from bscpylgtv.manifest import MANIFEST
 KEY_JSON = Path.home() / ".lgtv_client_key.json"  # plain-text copy for you
 PORTS = (3000, 3001)
 
+# Newer LG firmware rejects the shared test certificate that open-source
+# clients sign their manifest with ("403 ... blacklisted certificate detected").
+# Same permission list without the signature block: pairing still works,
+# just without the extra rights the signature unlocks.
+UNSIGNED_MANIFEST = {k: v for k, v in MANIFEST.items() if k not in ("signed", "signatures")}
+
 
 def local_ip() -> str:
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -71,15 +77,31 @@ class MemoryKeyStore:
         self.key = key
 
 
-def load_saved_key(ip: str):
+def load_saved(ip: str):
     try:
         data = json.loads(KEY_JSON.read_text())
-        return data.get("client_key") if data.get("ip") == ip else None
+        if data.get("ip") == ip:
+            return data.get("client_key"), bool(data.get("unsigned"))
     except Exception:
-        return None
+        pass
+    return None, False
 
 
-async def raw_pair(ip: str, client_key=None, timeout: float = 90) -> str:
+async def pair(ip: str, client_key=None, unsigned=False):
+    """Pair with the signed manifest, falling back to unsigned if the TV
+    blacklists the certificate. Returns (client_key, unsigned_used)."""
+    if not unsigned:
+        try:
+            return await raw_pair(ip, client_key, MANIFEST), False
+        except RuntimeError as e:
+            if "blacklisted" not in str(e).lower():
+                raise
+            print("  TV blacklists the signed manifest; retrying unsigned ...")
+            print("  -> watch the TV and choose Allow (허용) on the prompt")
+    return await raw_pair(ip, client_key, UNSIGNED_MANIFEST), True
+
+
+async def raw_pair(ip: str, client_key, manifest, timeout: float = 90) -> str:
     """Do the webOS register handshake ourselves and print every TV reply,
     so a failure shows the TV's real reason instead of 'Unable to pair'."""
     ctx = ssl.create_default_context()
@@ -91,7 +113,7 @@ async def raw_pair(ip: str, client_key=None, timeout: float = 90) -> str:
         await ws.send(json.dumps({
             "type": "register", "id": "register_0",
             "payload": {"forcePairing": False, "pairingType": "PROMPT",
-                        "manifest": MANIFEST,
+                        "manifest": manifest,
                         **({"client-key": client_key} if client_key else {})},
         }))
         loop = asyncio.get_running_loop()
@@ -126,22 +148,25 @@ async def main():
             sys.exit("No host with port 3000/3001 open. Is the TV on and on this network?")
 
     for ip in candidates:
-        saved = load_saved_key(ip)
+        saved, unsigned = load_saved(ip)
         print(f"\nTrying {ip} (wss://{ip}:3001)"
               + (" with saved key ..." if saved else
                  " - watch the TV and choose Allow (허용) on the prompt ..."))
         try:
-            key = await raw_pair(ip, saved)
+            key, unsigned = await pair(ip, saved, unsigned)
         except Exception as e:
             print(f"  pairing failed: {e}")
             continue
 
-        KEY_JSON.write_text(json.dumps({"ip": ip, "client_key": key}, indent=2))
+        KEY_JSON.write_text(json.dumps({"ip": ip, "client_key": key,
+                                        "unsigned": unsigned}, indent=2))
         KEY_JSON.chmod(0o600)
         print(f"  Paired. Client key saved to {KEY_JSON}")
 
         client = await WebOsClient.create(ip, ping_interval=None, states=[],
                                           client_key=key, storage=MemoryKeyStore(key))
+        if unsigned:
+            client.manifest = UNSIGNED_MANIFEST  # its reconnect must not resend the signature
         await asyncio.wait_for(client.connect(), 20)
 
         await client.send_message("Hello from Claude")
