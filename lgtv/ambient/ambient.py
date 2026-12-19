@@ -42,6 +42,7 @@ DEMO = "--demo" in sys.argv
 DEFAULTS = {
     "config_version": 4,
     "port": 8765,
+    "keep_awake_seconds": 60,         # nudge the TV this often while the ambient screen shows (0 = off)
     "idle_minutes": 1,                # LG's own screen saver starts after about 2 minutes
     "units": "fahrenheit",            # or "celsius"
     "spotify_client_id": "",          # from developer.spotify.com, see README
@@ -672,12 +673,50 @@ async def tv_connect(ip, key, unsigned):
     return client
 
 
+async def send_input(client, ip, message):
+    """Send a pointer/button event on the TV's input socket (counts as remote activity).
+    Opened fresh each time so a dropped socket can't fail silently."""
+    import ssl
+    import websockets
+    from bscpylgtv import endpoints as ep
+    res = await client.request(ep.INPUT_SOCKET)
+    path = res.get("socketPath")
+    if not path:
+        raise RuntimeError(f"TV gave no input socket: {res}")
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    async with websockets.connect(path, ssl=ctx if path.startswith("wss") else None,
+                                  ping_interval=None, open_timeout=5) as ws:
+        await ws.send(message)
+        await asyncio.sleep(0.2)
+
+
+async def poke(client, ip):
+    """Nudge the pointer 1px and back: resets LG's idle timer / dismisses its screen saver."""
+    await send_input(client, ip, "type:move\ndx:1\ndy:0\ndown:0\n\n")
+    await send_input(client, ip, "type:move\ndx:-1\ndy:0\ndown:0\n\n")
+
+
+async def wake(client, ip):
+    try:
+        await poke(client, ip)
+    except Exception as e:
+        print(f"  could not send input to wake the TV: {e}")
+    try:
+        await client.turn_screen_on()
+    except Exception:
+        pass   # not every model/permission allows this; the pointer nudge is the main fix
+
+
 async def watch_tv(url, launch_now):
     saved = json.loads(TV_KEY.read_text())
     ip, key, unsigned = saved["ip"], saved["client_key"], saved.get("unsigned", False)
     idle_apps = set(cfg["idle_apps"])
     need = cfg["idle_minutes"] * 60
     client, idle_since, launched, last_app = None, None, False, object()
+    ours, launched_at, last_poke, poke_failed = False, 0.0, 0.0, False
+    keep = cfg.get("keep_awake_seconds", 60)
 
     while True:
         try:
@@ -692,11 +731,39 @@ async def watch_tv(url, launch_now):
             now = time.time()
             # this TV reports its screen saver as a power state; other models as an app
             screensaver = power == "Screen Saver" or (bool(app) and "screensaver" in app.lower())
+            # is our page what's on screen? (grace period while the browser starts)
+            if app == "com.webos.app.browser" and ours:
+                page_open = True
+            else:
+                page_open = False
+                if now - launched_at > 20:
+                    ours = False
+            if page_open:
+                # our page is on screen: keep LG's screen saver from taking over
+                if screensaver:
+                    print("  LG screen saver came up over the ambient screen; waking it")
+                    await wake(client, ip)
+                    last_poke = now
+                elif keep and now - last_poke >= keep:
+                    try:
+                        await poke(client, ip)
+                        if poke_failed:
+                            print("  keep-awake works again")
+                        poke_failed = False
+                    except Exception as e:
+                        if not poke_failed:
+                            print(f"  keep-awake nudge failed: {e}")
+                        poke_failed = True
+                    last_poke = now
+                await asyncio.sleep(15)
+                continue
             if screensaver and not launched:
                 # LG's screen saver means the TV is idle: open our page on top of it right away
                 print(f"  LG screen saver is on ({app}); opening ambient screen over it: {url}")
                 await client.launch_app_with_params("com.webos.app.browser", {"target": url})
-                launched, launch_now = True, False
+                launched, launch_now, ours, launched_at, last_poke = True, False, True, time.time(), 0.0
+                await asyncio.sleep(3)
+                await wake(client, ip)
             if not screensaver and (power != "Active" or app not in idle_apps):
                 idle_since, launched = None, False
             else:
@@ -704,11 +771,13 @@ async def watch_tv(url, launch_now):
                 if launch_now or (not launched and now - idle_since >= need):
                     print(f"  Opening ambient screen on TV: {url}")
                     await client.launch_app_with_params("com.webos.app.browser", {"target": url})
-                    launched, launch_now = True, False
+                    launched, launch_now, ours, launched_at, last_poke = True, False, True, time.time(), 0.0
             if launch_now and app not in idle_apps:   # --now while something else is on: open anyway
                 print(f"  Opening ambient screen on TV: {url}")
                 await client.launch_app_with_params("com.webos.app.browser", {"target": url})
-                launched, launch_now = True, False
+                launched, launch_now, ours, launched_at, last_poke = True, False, True, time.time(), 0.0
+                await asyncio.sleep(3)
+                await wake(client, ip)
         except Exception as e:
             if client is not None:
                 print(f"  TV not reachable ({type(e).__name__}); retrying in 30s")

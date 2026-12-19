@@ -135,6 +135,7 @@ harvest leaves, petals and snow.
 
 | key | default | meaning |
 |---|---|---|
+| `keep_awake_seconds` | 60 | while the ambient screen shows, nudge the TV's pointer 1px this often so LG's screen saver never takes over (0 = off) |
 | `idle_minutes` | 1 | minutes on the home screen before the page opens (keep under 2) |
 | `units` | `fahrenheit` | or `celsius` |
 | `wallpaper_dir` | your OneDrive `바탕 화면\TV_Wallpapers` | folder of your own images (empty = off) |
