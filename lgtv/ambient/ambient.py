@@ -472,7 +472,7 @@ def get_clip(scene):
 
 
 # ---------------------------------------------------------------- wallpapers
-IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp")
+IMAGE_EXT = (".png", ".jpg", ".jpeg", ".jfif", ".webp", ".avif", ".gif", ".bmp")
 _wall = {"last": None}
 
 
@@ -482,7 +482,7 @@ def wallpaper_dir():
 
 
 def wallpapers(report=False):
-    """Image files to use as the background, honoring wallpaper_files."""
+    """Image files to use as the background (subfolders included), honoring wallpaper_files."""
     d = wallpaper_dir()
     if not d:
         return []
@@ -490,30 +490,46 @@ def wallpapers(report=False):
         if report:
             print(f"Wallpapers: folder not found: {d}")
         return []
-    every = sorted(f for f in d.iterdir() if f.is_file() and f.suffix.lower() in IMAGE_EXT)
+    files = sorted((f for f in d.rglob("*") if f.is_file()), key=lambda f: str(f).lower())
+    every = [f for f in files if f.suffix.lower() in IMAGE_EXT]
     wanted = cfg.get("wallpaper_files") or []
     if wanted:
         by_name = {f.name.lower(): f for f in every}
         picked = [by_name[w.lower()] for w in wanted if w.lower() in by_name]
         if report:
+            print(f"Wallpapers: wallpaper_files limits the list to {wanted}; set it to [] to use every image")
             missing = [w for w in wanted if w.lower() not in by_name]
             if missing:
-                print(f"Wallpapers: not found in {d}: {', '.join(missing)}")
-                print(f"  images that are there: {', '.join(f.name for f in every[:20]) or '(none)'}")
-        every = picked
+                print(f"  not found in {d}: {', '.join(missing)}")
+        chosen = picked
+    else:
+        chosen = every
     if report:
-        print(f"Wallpapers: {len(every)} image(s) from {d}" + (f": {', '.join(f.name for f in every[:10])}" if every else ""))
-    return every
+        rel = lambda f: str(f.relative_to(d))
+        print(f"Wallpapers: using {len(chosen)} of {len(every)} image(s) in {d}")
+        for f in chosen[:30]:
+            print(f"  - {rel(f)}")
+        if len(chosen) > 30:
+            print(f"  ... and {len(chosen) - 30} more")
+        skipped = [f for f in files if f.suffix.lower() not in IMAGE_EXT and f.name.lower() != "desktop.ini"]
+        if skipped:
+            print(f"  skipped (not a supported image type): {', '.join(rel(f) for f in skipped[:10])}"
+                  + (" ..." if len(skipped) > 10 else ""))
+            if any(f.suffix.lower() in (".heic", ".heif") for f in skipped):
+                print("  .heic photos can't be shown by the TV browser; save them as .jpg first")
+    return chosen
 
 
 def next_wallpaper():
     files = wallpapers()
     if not files:
         return {"url": None}
-    choices = [f for f in files if f.name != _wall["last"]] or files
+    choices = [f for f in files if str(f) != _wall["last"]] or files
     f = random.choice(choices)
-    _wall["last"] = f.name
-    return {"url": "/wallpaper/" + urllib.parse.quote(f.name), "minutes": cfg.get("wallpaper_minutes", 10)}
+    _wall["last"] = str(f)
+    rel = f.relative_to(wallpaper_dir()).as_posix()
+    print(f"  Wallpaper now: {rel}  ({len(files)} in rotation, next in {cfg.get('wallpaper_minutes', 10)} min)")
+    return {"url": "/wallpaper/" + urllib.parse.quote(rel), "minutes": cfg.get("wallpaper_minutes", 10)}
 
 
 # ---------------------------------------------------------------- web server
@@ -564,7 +580,7 @@ class Handler(BaseHTTPRequestHandler):
             d = wallpaper_dir()
             name = urllib.parse.unquote(u.path[len("/wallpaper/"):])
             f = (d / name).resolve() if d else None
-            if not f or f.parent != d.resolve() or not f.is_file() or f.suffix.lower() not in IMAGE_EXT:
+            if not f or d.resolve() not in f.parents or not f.is_file() or f.suffix.lower() not in IMAGE_EXT:
                 return self.send(404, "not found", "text/plain")
             return self.send_file(f)
         if u.path.startswith("/clips/"):
