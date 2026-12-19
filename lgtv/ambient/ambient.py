@@ -1,0 +1,484 @@
+#!/usr/bin/env python3
+"""Ambient screen for an LG webOS TV, driven from your PC.
+
+- Serves a full-screen page (clock, local weather, Spotify now-playing,
+  a nature clip matching the weather) at http://<this PC>:8765/
+- Watches the TV; when it has sat on the home screen for `idle_minutes`,
+  opens that page in the TV's web browser.
+
+Needs the key saved by ../lgtv_setup.py (~/.lgtv_client_key.json).
+
+Usage:
+    python3 ambient.py              # run (leave the window open)
+    python3 ambient.py --now        # open the page on the TV right away, then keep watching
+    python3 ambient.py --demo       # sample weather/music, no TV, for a preview at http://127.0.0.1:8765
+
+Settings live in ~/.lgtv_ambient.json (created on first run).
+"""
+import asyncio
+import base64
+import hashlib
+import json
+import mimetypes
+import os
+import random
+import secrets
+import socket
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+CONFIG = Path.home() / ".lgtv_ambient.json"
+TV_KEY = Path.home() / ".lgtv_client_key.json"
+CLIPS_DIR = HERE / "clips"
+DEMO = "--demo" in sys.argv
+
+DEFAULTS = {
+    "port": 8765,
+    "idle_minutes": 5,
+    "units": "fahrenheit",            # or "celsius"
+    "spotify_client_id": "",          # from developer.spotify.com, see README
+    "pexels_api_key": "",             # optional, from pexels.com/api, for nature clips
+    "location_override": "",          # optional "lat,lon" if IP location is wrong
+    # foreground apps that count as "TV is idle"
+    "idle_apps": ["com.webos.app.home", "com.webos.app.launcher", "com.webos.app.screensaver"],
+}
+
+
+def load_config():
+    cfg = dict(DEFAULTS)
+    if CONFIG.exists():
+        cfg.update(json.loads(CONFIG.read_text(encoding="utf-8")))
+    else:
+        save_config(cfg)
+        print(f"Created settings file {CONFIG}")
+    return cfg
+
+
+def save_config(cfg):
+    CONFIG.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    try:
+        CONFIG.chmod(0o600)
+    except OSError:
+        pass
+
+
+cfg = load_config()
+cfg_lock = threading.Lock()
+
+
+def http_json(url, data=None, headers=None, timeout=10):
+    body = urllib.parse.urlencode(data).encode() if data is not None else None
+    req = urllib.request.Request(url, data=body, headers={"User-Agent": "lgtv-ambient/1.0", **(headers or {})})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        raw = r.read()
+        return r.status, (json.loads(raw) if raw else None)
+
+
+def lan_ip():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("10.255.255.255", 1))
+        return s.getsockname()[0]
+    finally:
+        s.close()
+
+
+# ---------------------------------------------------------------- weather
+WMO = {0: "Clear", 1: "Mostly clear", 2: "Partly cloudy", 3: "Overcast", 45: "Fog", 48: "Freezing fog",
+       51: "Light drizzle", 53: "Drizzle", 55: "Heavy drizzle", 56: "Freezing drizzle", 57: "Freezing drizzle",
+       61: "Light rain", 63: "Rain", 65: "Heavy rain", 66: "Freezing rain", 67: "Freezing rain",
+       71: "Light snow", 73: "Snow", 75: "Heavy snow", 77: "Snow grains", 80: "Rain showers",
+       81: "Rain showers", 82: "Violent showers", 85: "Snow showers", 86: "Snow showers",
+       95: "Thunderstorm", 96: "Thunderstorm, hail", 99: "Thunderstorm, hail"}
+
+
+def scene_for(code, is_day):
+    if code in (0, 1):
+        return "clear-day" if is_day else "clear-night"
+    if code in (2, 3):
+        return "cloudy"
+    if code in (45, 48):
+        return "fog"
+    if code in (71, 73, 75, 77, 85, 86):
+        return "snow"
+    if code >= 95:
+        return "storm"
+    return "rain"
+
+
+_loc = None
+_weather = {"at": 0, "data": None}
+
+
+def locate():
+    global _loc
+    if _loc:
+        return _loc
+    if cfg.get("location_override"):
+        lat, lon = (float(x) for x in cfg["location_override"].split(","))
+        _loc = (lat, lon, "")
+        return _loc
+    for url, parse in (
+        ("https://ipapi.co/json/", lambda j: (j["latitude"], j["longitude"], j.get("city", ""))),
+        ("http://ip-api.com/json/", lambda j: (j["lat"], j["lon"], j.get("city", ""))),
+    ):
+        try:
+            _, j = http_json(url)
+            _loc = parse(j)
+            print(f"Location from IP: {_loc[2]} ({_loc[0]:.2f}, {_loc[1]:.2f})")
+            return _loc
+        except Exception as e:
+            print(f"  location lookup via {url} failed: {e}")
+    return None
+
+
+def get_weather():
+    if DEMO:
+        return {"temp": 54, "feels": 51, "high": 58, "low": 46, "desc": "Light rain",
+                "scene": os.environ.get("DEMO_SCENE", "rain"), "place": "San Mateo"}
+    if time.time() - _weather["at"] < 600 and _weather["data"]:
+        return _weather["data"]
+    loc = locate()
+    if not loc:
+        return None
+    lat, lon, place = loc
+    q = urllib.parse.urlencode({
+        "latitude": lat, "longitude": lon, "timezone": "auto",
+        "current": "temperature_2m,apparent_temperature,weather_code,is_day",
+        "daily": "temperature_2m_max,temperature_2m_min", "forecast_days": 1,
+        "temperature_unit": cfg.get("units", "fahrenheit"),
+    })
+    try:
+        _, j = http_json("https://api.open-meteo.com/v1/forecast?" + q)
+        c, d = j["current"], j["daily"]
+        code = int(c["weather_code"])
+        _weather["data"] = {
+            "temp": c["temperature_2m"], "feels": c["apparent_temperature"],
+            "high": d["temperature_2m_max"][0], "low": d["temperature_2m_min"][0],
+            "desc": WMO.get(code, "—"), "scene": scene_for(code, c["is_day"]), "place": place,
+        }
+        _weather["at"] = time.time()
+    except Exception as e:
+        print(f"  weather fetch failed: {e}")
+    return _weather["data"]
+
+
+# ---------------------------------------------------------------- spotify
+REDIRECT = "http://127.0.0.1:{port}/callback"
+SCOPES = "user-read-currently-playing user-read-playback-state"
+_sp = {"verifier": None, "state": None, "access": None, "exp": 0}
+
+
+def spotify_login_url():
+    v = secrets.token_urlsafe(64)
+    ch = base64.urlsafe_b64encode(hashlib.sha256(v.encode()).digest()).rstrip(b"=").decode()
+    _sp["verifier"], _sp["state"] = v, secrets.token_urlsafe(16)
+    return "https://accounts.spotify.com/authorize?" + urllib.parse.urlencode({
+        "client_id": cfg["spotify_client_id"], "response_type": "code",
+        "redirect_uri": REDIRECT.format(port=cfg["port"]), "scope": SCOPES,
+        "code_challenge_method": "S256", "code_challenge": ch, "state": _sp["state"],
+    })
+
+
+def spotify_token(params):
+    _, j = http_json("https://accounts.spotify.com/api/token",
+                     data={"client_id": cfg["spotify_client_id"], **params})
+    _sp["access"], _sp["exp"] = j["access_token"], time.time() + j.get("expires_in", 3600) - 60
+    if j.get("refresh_token"):
+        with cfg_lock:
+            cfg["spotify_refresh_token"] = j["refresh_token"]
+            save_config(cfg)
+
+
+def get_music():
+    if DEMO:
+        return {"title": "Weightless", "artist": "Marconi Union", "art": "", "playing": True,
+                "progress": 95_000, "duration": 480_000}
+    if not cfg.get("spotify_refresh_token"):
+        return None
+    try:
+        if time.time() > _sp["exp"]:
+            spotify_token({"grant_type": "refresh_token", "refresh_token": cfg["spotify_refresh_token"]})
+        req = urllib.request.Request("https://api.spotify.com/v1/me/player/currently-playing?additional_types=episode",
+                                     headers={"Authorization": "Bearer " + _sp["access"]})
+        with urllib.request.urlopen(req, timeout=8) as r:
+            if r.status == 204:
+                return None
+            j = json.loads(r.read() or b"null")
+        item = j and j.get("item")
+        if not item:
+            return None
+        if item.get("type") == "episode":
+            artist, images = item.get("show", {}).get("name", ""), item.get("images") or item.get("show", {}).get("images", [])
+        else:
+            artist, images = ", ".join(a["name"] for a in item.get("artists", [])), item.get("album", {}).get("images", [])
+        return {"title": item.get("name", ""), "artist": artist,
+                "art": images[0]["url"] if images else "", "playing": bool(j.get("is_playing")),
+                "progress": j.get("progress_ms") or 0, "duration": item.get("duration_ms") or 0}
+    except urllib.error.HTTPError as e:
+        if e.code == 401:
+            _sp["exp"] = 0
+        elif e.code == 400:
+            print("  Spotify login expired; open http://127.0.0.1:%d/spotify to log in again" % cfg["port"])
+        return None
+    except Exception as e:
+        print(f"  Spotify error: {e}")
+        return None
+
+
+# ---------------------------------------------------------------- nature clips
+PEXELS_QUERIES = {
+    "clear-day": ["sunny meadow", "sunlight forest", "calm lake sunny", "mountain valley sun"],
+    "clear-night": ["starry night sky", "milky way timelapse", "moon night lake"],
+    "cloudy": ["clouds timelapse mountains", "cloudy sky landscape", "overcast coast waves"],
+    "fog": ["foggy forest", "misty mountains", "fog lake morning"],
+    "rain": ["rain on leaves", "rain forest", "rain window nature", "rain lake"],
+    "snow": ["snowfall forest", "snowy mountains", "snow falling trees"],
+    "storm": ["thunderstorm lightning", "storm clouds timelapse", "stormy sea"],
+}
+FALLBACK_DIR = {"clear-day": "clear", "clear-night": "clear"}
+_pexels_cache = {}
+
+
+def local_clip(scene):
+    for name in (scene, FALLBACK_DIR.get(scene), "any"):
+        if not name:
+            continue
+        d = CLIPS_DIR / name
+        if d.is_dir():
+            files = [f for f in d.iterdir() if f.suffix.lower() in (".mp4", ".webm", ".mov")]
+            if files:
+                f = random.choice(files)
+                return {"url": f"/clips/{name}/{urllib.parse.quote(f.name)}", "credit": ""}
+    return None
+
+
+def pexels_clip(scene):
+    key = cfg.get("pexels_api_key")
+    if not key:
+        return None
+    hit = _pexels_cache.get(scene)
+    if not hit or time.time() - hit[0] > 6 * 3600:
+        found = []
+        for q in PEXELS_QUERIES.get(scene, ["nature"]):
+            try:
+                _, j = http_json("https://api.pexels.com/videos/search?" + urllib.parse.urlencode(
+                    {"query": q, "orientation": "landscape", "size": "medium", "per_page": 10}),
+                    headers={"Authorization": key})
+            except Exception as e:
+                print(f"  Pexels search failed: {e}")
+                continue
+            for v in j.get("videos", []):
+                files = [f for f in v.get("video_files", [])
+                         if f.get("file_type") == "video/mp4" and 1280 <= (f.get("width") or 0) <= 1920]
+                if files:
+                    best = max(files, key=lambda f: f["width"])
+                    found.append({"url": best["link"],
+                                  "credit": f"Video: {v.get('user', {}).get('name', 'Pexels')} / Pexels"})
+        hit = _pexels_cache[scene] = (time.time(), found)
+    return random.choice(hit[1]) if hit[1] else None
+
+
+def get_clip(scene):
+    return local_clip(scene) or pexels_clip(scene) or {"url": None}
+
+
+# ---------------------------------------------------------------- web server
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def send(self, code, body, ctype="application/json", extra=None):
+        if isinstance(body, (dict, list)) or body is None:
+            body = json.dumps(body).encode()
+        elif isinstance(body, str):
+            body = body.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", "no-store")
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def local_only(self):
+        if self.client_address[0] not in ("127.0.0.1", "::1"):
+            self.send(403, "Open this from the PC itself: http://127.0.0.1:%d/spotify" % cfg["port"], "text/plain")
+            return False
+        return True
+
+    def do_GET(self):
+        u = urllib.parse.urlparse(self.path)
+        q = dict(urllib.parse.parse_qsl(u.query))
+        if u.path in ("/", "/index.html"):
+            return self.send(200, (HERE / "dashboard.html").read_bytes(), "text/html; charset=utf-8")
+        if u.path == "/api/state":
+            return self.send(200, {"weather": get_weather(), "music": get_music()})
+        if u.path == "/api/clip":
+            return self.send(200, get_clip(q.get("scene", "clear-day")))
+        if u.path.startswith("/clips/"):
+            rel = urllib.parse.unquote(u.path[len("/clips/"):])
+            f = (CLIPS_DIR / rel).resolve()
+            if CLIPS_DIR.resolve() not in f.parents or not f.is_file():
+                return self.send(404, "not found", "text/plain")
+            return self.send_file(f)
+        if u.path == "/spotify":
+            if not self.local_only():
+                return
+            if not cfg.get("spotify_client_id"):
+                return self.send(200, f"Put your Spotify Client ID in {CONFIG} (spotify_client_id), restart, then reload this page.",
+                                 "text/plain; charset=utf-8")
+            return self.send(302, "", "text/plain", {"Location": spotify_login_url()})
+        if u.path == "/callback":
+            if not self.local_only():
+                return
+            if q.get("state") != _sp["state"] or "code" not in q:
+                return self.send(400, f"Spotify login failed: {q.get('error', 'state mismatch')}. Try /spotify again.", "text/plain")
+            try:
+                spotify_token({"grant_type": "authorization_code", "code": q["code"],
+                               "redirect_uri": REDIRECT.format(port=cfg["port"]), "code_verifier": _sp["verifier"]})
+            except Exception as e:
+                return self.send(500, f"Token exchange failed: {e}", "text/plain")
+            print("Spotify connected.")
+            return self.send(200, "Spotify connected. You can close this tab.", "text/plain")
+        self.send(404, "not found", "text/plain")
+
+    def send_file(self, f):
+        # minimal Range support so the TV's video player can seek/loop large files
+        size = f.stat().st_size
+        ctype = mimetypes.guess_type(f.name)[0] or "application/octet-stream"
+        rng = self.headers.get("Range")
+        start, end = 0, size - 1
+        if rng and rng.startswith("bytes="):
+            a, _, b = rng[6:].partition("-")
+            start = int(a) if a else max(0, size - int(b))
+            end = int(b) if a and b else size - 1
+        length = end - start + 1
+        self.send_response(206 if rng else 200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(length))
+        if rng:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.end_headers()
+        with f.open("rb") as fh:
+            fh.seek(start)
+            left = length
+            try:
+                while left > 0:
+                    chunk = fh.read(min(1 << 16, left))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+
+def serve():
+    srv = ThreadingHTTPServer(("0.0.0.0", cfg["port"]), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+# ---------------------------------------------------------------- TV watcher
+class MemoryKeyStore:
+    def __init__(self, key):
+        self.key = key
+
+    async def get_key(self, ip):
+        return self.key
+
+    async def set_key(self, ip, key):
+        self.key = key
+
+
+async def tv_connect(ip, key, unsigned):
+    from bscpylgtv import WebOsClient
+    from bscpylgtv.manifest import MANIFEST
+    client = await WebOsClient.create(ip, ping_interval=None, states=[], client_key=key,
+                                      storage=MemoryKeyStore(key), timeout_connect=4,
+                                      connect_retry_attempts=1)
+    if unsigned:
+        client.manifest = {k: v for k, v in MANIFEST.items() if k not in ("signed", "signatures")}
+    await asyncio.wait_for(client.connect(), 15)
+    return client
+
+
+async def watch_tv(url, launch_now):
+    saved = json.loads(TV_KEY.read_text())
+    ip, key, unsigned = saved["ip"], saved["client_key"], saved.get("unsigned", False)
+    idle_apps = set(cfg["idle_apps"])
+    need = cfg["idle_minutes"] * 60
+    client, idle_since, launched, last_app = None, None, False, object()
+
+    while True:
+        try:
+            if client is None or not client.is_connected():
+                client = await tv_connect(ip, key, unsigned)
+                print(f"Connected to TV {ip}")
+            power = (await client.get_power_state()).get("state", "Active")
+            app = await client.get_current_app()
+            if app != last_app:
+                print(f"  TV foreground app: {app}  (power: {power})")
+                last_app = app
+            now = time.time()
+            if power != "Active" or app not in idle_apps:
+                idle_since, launched = None, False
+            else:
+                idle_since = idle_since or now
+                if launch_now or (not launched and now - idle_since >= need):
+                    print(f"  Opening ambient screen on TV: {url}")
+                    await client.launch_app_with_params("com.webos.app.browser", {"target": url})
+                    launched, launch_now = True, False
+            if launch_now and app not in idle_apps:   # --now while something else is on: open anyway
+                print(f"  Opening ambient screen on TV: {url}")
+                await client.launch_app_with_params("com.webos.app.browser", {"target": url})
+                launched, launch_now = True, False
+        except Exception as e:
+            if client is not None:
+                print(f"  TV not reachable ({type(e).__name__}); retrying in 30s")
+                try:
+                    await client.disconnect()
+                except Exception:
+                    pass
+            client = None
+            await asyncio.sleep(30)
+            continue
+        await asyncio.sleep(15)
+
+
+def main():
+    serve()
+    port = cfg["port"]
+    url = f"http://{lan_ip()}:{port}/"
+    print(f"Ambient page: {url}   (preview on this PC: http://127.0.0.1:{port}/)")
+    if not cfg.get("spotify_client_id"):
+        print(f"Spotify: not set up. Add spotify_client_id to {CONFIG}, restart, then open http://127.0.0.1:{port}/spotify")
+    elif not cfg.get("spotify_refresh_token"):
+        print(f"Spotify: log in once at http://127.0.0.1:{port}/spotify")
+    if not cfg.get("pexels_api_key") and not CLIPS_DIR.exists():
+        print("Nature clips: none set up yet, so drawn weather scenes are shown (see README).")
+    if DEMO:
+        print("Demo mode: sample data, TV not contacted. Ctrl+C to stop.")
+        while True:
+            time.sleep(3600)
+    if not TV_KEY.exists():
+        sys.exit(f"No TV key at {TV_KEY}. Run lgtv_setup.py first.")
+    print(f"Watching the TV: the ambient screen opens after {cfg['idle_minutes']} min on the home screen. Ctrl+C to stop.")
+    asyncio.run(watch_tv(url, "--now" in sys.argv))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass
