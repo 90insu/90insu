@@ -40,13 +40,16 @@ CLIPS_DIR = HERE / "clips"
 DEMO = "--demo" in sys.argv
 
 DEFAULTS = {
-    "config_version": 2,
+    "config_version": 3,
     "port": 8765,
     "idle_minutes": 1,                # LG's own screen saver starts after about 2 minutes
     "units": "fahrenheit",            # or "celsius"
     "spotify_client_id": "",          # from developer.spotify.com, see README
     "pexels_api_key": "",             # optional, from pexels.com/api, for nature clips
     "location_override": "",          # optional "lat,lon" if IP location is wrong
+    "wallpaper_dir": "",              # folder of your own images; when it has images they are the background
+    "wallpaper_files": [],            # only these file names from that folder; empty = every image in it
+    "wallpaper_minutes": 10,          # how often to switch to another image
     "background_mode": "holiday",     # "holiday" (holiday themes, else season), "season", or "weather"
     # foreground apps that count as "TV is idle"
     "idle_apps": ["com.webos.app.home", "com.webos.app.launcher", "com.webos.app.screensaver"],
@@ -63,6 +66,12 @@ def load_config():
                 cfg["idle_minutes"] = 1
             cfg["config_version"] = 2
             save_config(cfg)
+        if saved.get("config_version", 1) < 3:    # wallpaper folder, first tried with one image
+            if not saved.get("wallpaper_dir"):
+                cfg["wallpaper_dir"] = str(Path.home() / "OneDrive" / "바탕 화면" / "TV_Wallpapers")
+                cfg["wallpaper_files"] = ["Lea_3.png"]
+            cfg["config_version"] = 3
+            save_config(cfg)
     else:
         save_config(cfg)
         print(f"Created settings file {CONFIG}")
@@ -70,7 +79,7 @@ def load_config():
 
 
 def save_config(cfg):
-    CONFIG.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    CONFIG.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
     try:
         CONFIG.chmod(0o600)
     except OSError:
@@ -403,6 +412,51 @@ def get_clip(scene):
     return local_clip(scene) or pexels_clip(scene) or {"url": None}
 
 
+# ---------------------------------------------------------------- wallpapers
+IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp")
+_wall = {"last": None}
+
+
+def wallpaper_dir():
+    d = os.path.expandvars(os.path.expanduser(cfg.get("wallpaper_dir") or ""))
+    return Path(d) if d else None
+
+
+def wallpapers(report=False):
+    """Image files to use as the background, honoring wallpaper_files."""
+    d = wallpaper_dir()
+    if not d:
+        return []
+    if not d.is_dir():
+        if report:
+            print(f"Wallpapers: folder not found: {d}")
+        return []
+    every = sorted(f for f in d.iterdir() if f.is_file() and f.suffix.lower() in IMAGE_EXT)
+    wanted = cfg.get("wallpaper_files") or []
+    if wanted:
+        by_name = {f.name.lower(): f for f in every}
+        picked = [by_name[w.lower()] for w in wanted if w.lower() in by_name]
+        if report:
+            missing = [w for w in wanted if w.lower() not in by_name]
+            if missing:
+                print(f"Wallpapers: not found in {d}: {', '.join(missing)}")
+                print(f"  images that are there: {', '.join(f.name for f in every[:20]) or '(none)'}")
+        every = picked
+    if report:
+        print(f"Wallpapers: {len(every)} image(s) from {d}" + (f": {', '.join(f.name for f in every[:10])}" if every else ""))
+    return every
+
+
+def next_wallpaper():
+    files = wallpapers()
+    if not files:
+        return {"url": None}
+    choices = [f for f in files if f.name != _wall["last"]] or files
+    f = random.choice(choices)
+    _wall["last"] = f.name
+    return {"url": "/wallpaper/" + urllib.parse.quote(f.name), "minutes": cfg.get("wallpaper_minutes", 10)}
+
+
 # ---------------------------------------------------------------- web server
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
@@ -443,6 +497,15 @@ class Handler(BaseHTTPRequestHandler):
                                    "background": get_background(w)})
         if u.path == "/api/clip":
             return self.send(200, get_clip(q.get("scene", "clear-day")))
+        if u.path == "/api/wallpaper":
+            return self.send(200, next_wallpaper())
+        if u.path.startswith("/wallpaper/"):
+            d = wallpaper_dir()
+            name = urllib.parse.unquote(u.path[len("/wallpaper/"):])
+            f = (d / name).resolve() if d else None
+            if not f or f.parent != d.resolve() or not f.is_file() or f.suffix.lower() not in IMAGE_EXT:
+                return self.send(404, "not found", "text/plain")
+            return self.send_file(f)
         if u.path.startswith("/clips/"):
             rel = urllib.parse.unquote(u.path[len("/clips/"):])
             f = (CLIPS_DIR / rel).resolve()
@@ -590,6 +653,7 @@ def main():
         print(f"Spotify: not set up. Add spotify_client_id to {CONFIG}, restart, then open http://127.0.0.1:{port}/spotify")
     elif not cfg.get("spotify_refresh_token"):
         print(f"Spotify: log in once at http://127.0.0.1:{port}/spotify")
+    wallpapers(report=True)
     if not cfg.get("pexels_api_key") and not CLIPS_DIR.exists():
         print("Nature clips: none set up yet, so drawn holiday/season scenes are shown (see README).")
     if DEMO:

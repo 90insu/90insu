@@ -64,6 +64,24 @@ Otherwise the TV cannot load the page.
 The login is remembered. No client secret is needed: the login uses PKCE, a
 method that works without one.
 
+## 5a. Your own wallpapers
+
+Images in a folder on your PC take priority over clips and drawn scenes. They
+fill the screen with a slow zoom and crossfade to another image every
+`wallpaper_minutes`.
+
+```
+"wallpaper_dir": "C:\\Users\\<you>\\OneDrive\\바탕 화면\\TV_Wallpapers",
+"wallpaper_files": ["Lea_3.png"],
+```
+
+- `wallpaper_files` lists the file names to use. Leave it empty (`[]`) to use
+  every image in the folder (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.bmp`).
+- On first start the program fills in the OneDrive `바탕 화면\TV_Wallpapers`
+  folder and `Lea_3.png` for you.
+- The console prints which images it found, or which names are missing.
+- To go back to clips and drawn scenes, set `"wallpaper_dir": ""`.
+
 ## 5. Background clips (pick one or both)
 
 The background follows the calendar (US holidays):
@@ -101,6 +119,9 @@ harvest leaves, petals and snow.
 |---|---|---|
 | `idle_minutes` | 1 | minutes on the home screen before the page opens (keep under 2) |
 | `units` | `fahrenheit` | or `celsius` |
+| `wallpaper_dir` | your OneDrive `바탕 화면\TV_Wallpapers` | folder of your own images (empty = off) |
+| `wallpaper_files` | `["Lea_3.png"]` | file names to use; `[]` = every image in the folder |
+| `wallpaper_minutes` | 10 | minutes between images |
 | `background_mode` | `holiday` | `holiday`, `season` or `weather` |
 | `location_override` | `""` | `"37.56,-122.32"` if the IP location is wrong |
 | `idle_apps` | home, launcher, screensaver | TV apps that count as idle; the console prints the app name the TV reports |

@@ -9,6 +9,10 @@
   body { font-family: "LG Smart UI", "Segoe UI", system-ui, -apple-system, sans-serif; color: #fff; }
   #bg-video, #bg-canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; object-fit: cover; }
   #bg-video { opacity: 0; transition: opacity 2s ease; }
+  .wall { position: fixed; inset: 0; width: 100vw; height: 100vh; object-fit: cover; opacity: 0;
+    transition: opacity 2.5s ease; animation: drift 90s ease-in-out infinite alternate; }
+  .wall.on { opacity: 1; }
+  @keyframes drift { from { transform: scale(1); } to { transform: scale(1.06) translate(-1%, -1%); } }
   #bg-video.on { opacity: 1; }
   /* soft vignette so white text stays readable on any clip */
   #shade { position: fixed; inset: 0; pointer-events: none;
@@ -52,6 +56,7 @@
 <body>
 <canvas id="bg-canvas"></canvas>
 <video id="bg-video" muted loop playsinline autoplay></video>
+<img id="wall-a" class="wall" alt=""><img id="wall-b" class="wall" alt="">
 <div id="shade"></div>
 <div id="credit"></div>
 <div id="m-note"></div>
@@ -140,8 +145,31 @@ setInterval(drawProgress, 1000);
 const video = $("bg-video");
 let clipFor = null, clipSince = 0;
 
+/* your own wallpapers win over clips and drawn scenes */
+let wallOn = false, wallFront = "wall-a", wallTimer = null;
+async function nextWallpaper() {
+  let c = null;
+  try { c = await (await fetch("/api/wallpaper?t=" + Date.now())).json(); } catch (e) { return; }
+  clearTimeout(wallTimer);
+  if (!c || !c.url) {
+    if (wallOn) { wallOn = false; $("wall-a").classList.remove("on"); $("wall-b").classList.remove("on"); setScene(scene || "clear-day"); }
+    wallTimer = setTimeout(nextWallpaper, 60e3);          // check again in case images get added
+    return;
+  }
+  const back = wallFront === "wall-a" ? "wall-b" : "wall-a";
+  const img = $(back);
+  img.onload = () => {
+    img.classList.add("on"); $(wallFront).classList.remove("on"); wallFront = back;
+    if (!wallOn) { wallOn = true; stopCanvas(); video.pause(); video.classList.remove("on"); $("credit").textContent = ""; }
+  };
+  img.onerror = () => { wallTimer = setTimeout(nextWallpaper, 30e3); };
+  img.src = c.url + (c.url.includes("?") ? "&" : "?") + "t=" + Date.now();
+  wallTimer = setTimeout(nextWallpaper, (c.minutes || 10) * 60e3);
+}
+
 async function setScene(s) {
   clipFor = s; clipSince = Date.now();
+  if (wallOn) return;
   startCanvas(s);                       // shows instantly; a clip fades in over it if available
   try {
     const r = await fetch("/api/clip?scene=" + encodeURIComponent(s) + "&t=" + Date.now());
@@ -157,8 +185,8 @@ async function setScene(s) {
     }
   } catch (e) { /* keep the drawn scene */ }
 }
-video.addEventListener("playing", () => { video.classList.add("on"); stopCanvas(); });
-video.addEventListener("error", () => { video.classList.remove("on"); startCanvas(clipFor); $("credit").textContent = ""; });
+video.addEventListener("playing", () => { if (wallOn) { video.pause(); return; } video.classList.add("on"); stopCanvas(); });
+video.addEventListener("error", () => { if (wallOn) return; video.classList.remove("on"); startCanvas(clipFor); $("credit").textContent = ""; });
 // pick a different clip from the same set every 15 minutes
 setInterval(() => { if (clipFor && Date.now() - clipSince > 15 * 60e3) setScene(clipFor); }, 60e3);
 
@@ -378,8 +406,7 @@ async function poll() {
     showBackground(s.background || "clear-day");
   } catch (e) { /* server briefly unreachable; try again next round */ }
 }
-poll();
-setInterval(poll, 5000);
+nextWallpaper().finally(() => { poll(); setInterval(poll, 5000); });
 
 /* nudge the widgets a few pixels every 2 minutes so nothing sits still on the panel */
 setInterval(() => {
