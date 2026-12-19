@@ -64,6 +64,24 @@ Otherwise the TV cannot load the page.
 The login is remembered. No client secret is needed: the login uses PKCE, a
 method that works without one.
 
+## 4b. Music without Spotify Premium: Last.fm
+
+Since February 2026 Spotify only allows developer apps whose owner has
+Premium, and only for accounts added under the app's **User Management**.
+Otherwise the TV shows `Spotify: API error HTTP 403`. Last.fm works with
+Spotify Free:
+
+1. Create a free account at https://www.last.fm.
+2. In Last.fm **Settings → Applications**, connect **Spotify** (scrobbling).
+   What you play on Spotify, on any device including the TV, now shows on
+   Last.fm.
+3. Get an API key at https://www.last.fm/api/account/create (any app name).
+4. In `%USERPROFILE%\.lgtv_ambient.json`, set `"lastfm_user"` to your Last.fm
+   user name and `"lastfm_api_key"` to the key. Restart `ambient.py`.
+
+The card then shows the track, artist and album art (no progress bar, since
+Last.fm doesn't report it). If Spotify works, it is used first.
+
 ## 5a. Your own wallpapers
 
 Images in a folder on your PC take priority over clips and drawn scenes. They
@@ -78,7 +96,7 @@ fill the screen with a slow zoom and crossfade to another image every
 - `wallpaper_files` lists the file names to use. Leave it empty (`[]`) to use
   every image in the folder (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.bmp`).
 - On first start the program fills in the OneDrive `바탕 화면\TV_Wallpapers`
-  folder and `Lea_3.png` for you.
+  folder for you and uses every image in it.
 - The console prints which images it found, or which names are missing.
 - To go back to clips and drawn scenes, set `"wallpaper_dir": ""`.
 
@@ -120,8 +138,9 @@ harvest leaves, petals and snow.
 | `idle_minutes` | 1 | minutes on the home screen before the page opens (keep under 2) |
 | `units` | `fahrenheit` | or `celsius` |
 | `wallpaper_dir` | your OneDrive `바탕 화면\TV_Wallpapers` | folder of your own images (empty = off) |
-| `wallpaper_files` | `["Lea_3.png"]` | file names to use; `[]` = every image in the folder |
+| `wallpaper_files` | `[]` | file names to use; `[]` = every image in the folder |
 | `wallpaper_minutes` | 10 | minutes between images |
+| `lastfm_user`, `lastfm_api_key` | `""` | Last.fm fallback for the music card |
 | `background_mode` | `holiday` | `holiday`, `season` or `weather` |
 | `location_override` | `""` | `"37.56,-122.32"` if the IP location is wrong |
 | `idle_apps` | home, launcher, screensaver | TV apps that count as idle; the console prints the app name the TV reports |

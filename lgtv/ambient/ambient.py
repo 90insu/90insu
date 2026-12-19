@@ -40,12 +40,14 @@ CLIPS_DIR = HERE / "clips"
 DEMO = "--demo" in sys.argv
 
 DEFAULTS = {
-    "config_version": 3,
+    "config_version": 4,
     "port": 8765,
     "idle_minutes": 1,                # LG's own screen saver starts after about 2 minutes
     "units": "fahrenheit",            # or "celsius"
     "spotify_client_id": "",          # from developer.spotify.com, see README
-    "pexels_api_key": "",             # optional, from pexels.com/api, for nature clips
+    "pexels_api_key": "",
+    "lastfm_user": "",                # optional: Last.fm user name (works with Spotify Free, see README)
+    "lastfm_api_key": "",             # optional: from last.fm/api/account/create             # optional, from pexels.com/api, for nature clips
     "location_override": "",          # optional "lat,lon" if IP location is wrong
     "wallpaper_dir": "",              # folder of your own images; when it has images they are the background
     "wallpaper_files": [],            # only these file names from that folder; empty = every image in it
@@ -71,6 +73,11 @@ def load_config():
                 cfg["wallpaper_dir"] = str(Path.home() / "OneDrive" / "바탕 화면" / "TV_Wallpapers")
                 cfg["wallpaper_files"] = ["Lea_3.png"]
             cfg["config_version"] = 3
+            save_config(cfg)
+        if saved.get("config_version", 1) < 4:    # Lea_3.png test worked: use the whole folder
+            if [f.lower() for f in cfg.get("wallpaper_files") or []] == ["lea_3.png"]:
+                cfg["wallpaper_files"] = []
+            cfg["config_version"] = 4
             save_config(cfg)
     else:
         save_config(cfg)
@@ -226,6 +233,54 @@ def sp_status(msg):
 
 
 def get_music():
+    """Spotify first; Last.fm when Spotify is not set up or is refusing."""
+    if DEMO:
+        return spotify_music()
+    m = spotify_music() if cfg.get("spotify_client_id") else None
+    if m:
+        return m
+    if cfg.get("lastfm_user") and cfg.get("lastfm_api_key"):
+        last = _sp_status["last"] or ""
+        if not cfg.get("spotify_client_id") or "nothing playing" not in last:
+            return lastfm_music()
+    return None
+
+
+_lf = {"last": None}
+LASTFM_BLANK_ART = "2a96cbd8b46e442fc41c2b86b821562f"   # Last.fm's grey star placeholder
+
+
+def lastfm_music():
+    try:
+        _, j = http_json("https://ws.audioscrobbler.com/2.0/?" + urllib.parse.urlencode({
+            "method": "user.getrecenttracks", "user": cfg["lastfm_user"], "api_key": cfg["lastfm_api_key"],
+            "format": "json", "limit": 1}))
+        tracks = (j.get("recenttracks") or {}).get("track") or []
+        t = tracks[0] if tracks else None
+        if not t or (t.get("@attr") or {}).get("nowplaying") != "true":
+            msg = "Last.fm: nothing playing right now"
+            if msg != _lf["last"]:
+                print(f"  {msg}")
+                _lf["last"] = msg
+            return None
+        art = next((i["#text"] for i in reversed(t.get("image", [])) if i.get("#text")), "")
+        if LASTFM_BLANK_ART in art:
+            art = ""
+        msg = f"Last.fm: playing \"{t.get('name', '')}\""
+        if msg != _lf["last"]:
+            print(f"  {msg}")
+            _lf["last"] = msg
+        return {"title": t.get("name", ""), "artist": (t.get("artist") or {}).get("#text", ""),
+                "art": art, "playing": True, "progress": 0, "duration": 0}
+    except Exception as e:
+        msg = f"Last.fm error: {e}"
+        if msg != _lf["last"]:
+            print(f"  {msg}")
+            _lf["last"] = msg
+        return None
+
+
+def spotify_music():
     if DEMO:
         return {"title": "Weightless", "artist": "Marconi Union", "art": "", "playing": True,
                 "progress": 95_000, "duration": 480_000}
@@ -269,11 +324,15 @@ def get_music():
     except urllib.error.HTTPError as e:
         if e.code == 401:
             _sp["exp"] = 0
+        raw = b""
         try:
-            detail = json.loads(e.read()).get("error", {}).get("message", "")
+            raw = e.read()
+            detail = json.loads(raw).get("error", {}).get("message", "")
         except Exception:
-            detail = ""
-        sp_status(f"API error HTTP {e.code} {detail}".strip())
+            detail = raw.decode("utf-8", "replace").strip()[:160]
+        hint = (" (Spotify now requires Premium for developer apps, and the account must be added under"
+                " User Management; or set up Last.fm instead, see README)") if e.code == 403 else ""
+        sp_status(f"API error HTTP {e.code} {detail}".strip() + hint)
         return None
     except Exception as e:
         sp_status(f"error: {e}")
@@ -492,7 +551,9 @@ class Handler(BaseHTTPRequestHandler):
             music = get_music()
             # when the card can't show, tell the TV why (except plain "nothing playing")
             last = _sp_status["last"] or ""
-            note = None if music or DEMO or "nothing playing" in last else last
+            lastfm_on = bool(cfg.get("lastfm_user") and cfg.get("lastfm_api_key"))
+            note = None if music or DEMO or lastfm_on or not cfg.get("spotify_client_id") \
+                or "nothing playing" in last else last
             return self.send(200, {"weather": w, "music": music, "music_note": note,
                                    "background": get_background(w)})
         if u.path == "/api/clip":
@@ -613,13 +674,14 @@ async def watch_tv(url, launch_now):
                 print(f"  TV foreground app: {app}  (power: {power})")
                 last_app = app
             now = time.time()
-            screensaver = bool(app) and "screensaver" in app.lower()
-            if screensaver and not launched and power == "Active":
+            # this TV reports its screen saver as a power state; other models as an app
+            screensaver = power == "Screen Saver" or (bool(app) and "screensaver" in app.lower())
+            if screensaver and not launched:
                 # LG's screen saver means the TV is idle: open our page on top of it right away
                 print(f"  LG screen saver is on ({app}); opening ambient screen over it: {url}")
                 await client.launch_app_with_params("com.webos.app.browser", {"target": url})
                 launched, launch_now = True, False
-            if power != "Active" or app not in idle_apps and not screensaver:
+            if not screensaver and (power != "Active" or app not in idle_apps):
                 idle_since, launched = None, False
             else:
                 idle_since = idle_since or now

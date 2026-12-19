@@ -135,6 +135,7 @@ function showMusic(m) {
   drawProgress();
 }
 function drawProgress() {
+  $("m-bar").style.display = track && track.duration ? "" : "none";
   if (!track || !track.duration) return;
   const pos = track.progress + (track.playing ? Date.now() - trackAt : 0);
   $("m-fill").style.width = Math.min(100, pos / track.duration * 100) + "%";
