@@ -2,7 +2,7 @@
 """Ambient screen for an LG webOS TV, driven from your PC.
 
 - Serves a full-screen page (clock, local weather, Spotify now-playing,
-  a seasonal nature clip) at http://<this PC>:8765/
+  a holiday or seasonal background clip) at http://<this PC>:8765/
 - Watches the TV; when it has sat on the home screen for `idle_minutes`,
   opens that page in the TV's web browser.
 
@@ -40,13 +40,14 @@ CLIPS_DIR = HERE / "clips"
 DEMO = "--demo" in sys.argv
 
 DEFAULTS = {
+    "config_version": 2,
     "port": 8765,
-    "idle_minutes": 5,
+    "idle_minutes": 1,                # LG's own screen saver starts after about 2 minutes
     "units": "fahrenheit",            # or "celsius"
     "spotify_client_id": "",          # from developer.spotify.com, see README
     "pexels_api_key": "",             # optional, from pexels.com/api, for nature clips
     "location_override": "",          # optional "lat,lon" if IP location is wrong
-    "background_mode": "season",      # "season" (spring/summer/autumn/winter, day/night) or "weather"
+    "background_mode": "holiday",     # "holiday" (holiday themes, else season), "season", or "weather"
     # foreground apps that count as "TV is idle"
     "idle_apps": ["com.webos.app.home", "com.webos.app.launcher", "com.webos.app.screensaver"],
 }
@@ -55,7 +56,13 @@ DEFAULTS = {
 def load_config():
     cfg = dict(DEFAULTS)
     if CONFIG.exists():
-        cfg.update(json.loads(CONFIG.read_text(encoding="utf-8")))
+        saved = json.loads(CONFIG.read_text(encoding="utf-8"))
+        cfg.update(saved)
+        if saved.get("config_version", 1) < 2:    # old default (5 min) lost to LG's 2-min screen saver
+            if cfg.get("idle_minutes") == 5:
+                cfg["idle_minutes"] = 1
+            cfg["config_version"] = 2
+            save_config(cfg)
     else:
         save_config(cfg)
         print(f"Created settings file {CONFIG}")
@@ -273,21 +280,61 @@ PEXELS_QUERIES = {
     "rain": ["rain on leaves", "rain forest", "rain window nature", "rain lake"],
     "snow": ["snowfall forest", "snowy mountains", "snow falling trees"],
     "storm": ["thunderstorm lightning", "storm clouds timelapse", "stormy sea"],
-    "spring": ["cherry blossom", "spring flowers meadow", "blooming trees", "spring forest stream"],
-    "spring-night": ["cherry blossom night", "spring night stars", "night garden"],
-    "summer": ["summer beach waves", "green forest sunlight", "summer meadow", "tropical ocean"],
-    "summer-night": ["summer night fireflies", "starry sky summer", "warm night lake"],
-    "autumn": ["autumn leaves forest", "fall foliage", "autumn lake", "falling leaves"],
-    "autumn-night": ["autumn night moon", "foggy autumn night", "full moon trees"],
-    "winter": ["snowy forest", "snowfall", "winter mountains snow", "frozen lake"],
-    "winter-night": ["winter night snow", "northern lights", "snowy cabin night"],
+    # seasons: bright, colorful picks
+    "spring": ["cherry blossom", "tulip field colorful", "spring flowers butterflies", "blooming garden sunlight"],
+    "spring-night": ["cherry blossom night lights", "spring night lanterns", "night garden lights"],
+    "summer": ["tropical beach turquoise", "sunflower field", "summer ocean waves sunny", "colorful sunset beach"],
+    "summer-night": ["summer night fireflies", "beach bonfire night", "starry sky summer"],
+    "autumn": ["colorful autumn foliage", "fall leaves sunlight", "apple orchard autumn", "autumn lake reflection"],
+    "autumn-night": ["autumn candles cozy", "harvest moon", "cozy fireplace autumn"],
+    "winter": ["cozy cabin snow", "snowy forest sunrise", "winter fireplace cozy", "snowy mountains blue sky"],
+    "winter-night": ["cozy fireplace", "snowy cabin night lights", "northern lights"],
+    # holidays
+    "newyear": ["new year fireworks", "fireworks night colorful", "sparklers celebration", "champagne celebration bokeh"],
+    "valentine": ["red roses", "pink hearts bokeh", "pink tulips", "valentine candles"],
+    "july4": ["fireworks night", "colorful fireworks", "summer fireworks", "sparklers night"],
+    "halloween": ["halloween pumpkins", "jack o lantern", "halloween candles", "pumpkin patch"],
+    "thanksgiving": ["pumpkins autumn cozy", "harvest pumpkins", "cozy fireplace autumn", "autumn candles table"],
+    "christmas": ["christmas tree lights", "christmas lights bokeh", "snowy christmas village", "christmas fireplace cozy",
+                  "christmas ornaments"],
 }
 FALLBACK_DIR = {"clear-day": "clear", "clear-night": "clear", "spring-night": "spring",
                 "summer-night": "summer", "autumn-night": "autumn", "winter-night": "winter"}
 
+# holiday windows (US calendar): (theme, start (month, day), end (month, day)), checked in order
+HOLIDAYS = [
+    ("newyear", (12, 31), (1, 2)),
+    ("valentine", (2, 7), (2, 14)),
+    ("july4", (7, 1), (7, 4)),
+    ("halloween", (10, 15), (10, 31)),
+    # thanksgiving and christmas depend on the 4th Thursday of November; see holiday()
+]
 
-def season(lat):
-    m = time.localtime().tm_mon
+
+def thanksgiving_day(year):
+    import datetime
+    nov1 = datetime.date(year, 11, 1)
+    first_thu = 1 + (3 - nov1.weekday()) % 7
+    return datetime.date(year, 11, first_thu + 21)
+
+
+def holiday(today=None):
+    import datetime
+    d = today or datetime.date.today()
+    md = (d.month, d.day)
+    for name, start, end in HOLIDAYS:
+        if (start <= md <= end) if start <= end else (md >= start or md <= end):
+            return name
+    tg = thanksgiving_day(d.year)
+    if datetime.date(d.year, 11, 1) <= d <= tg:
+        return "thanksgiving"
+    if tg < d <= datetime.date(d.year, 12, 30):
+        return "christmas"
+    return None
+
+
+def season(lat, month=None):
+    m = month or time.localtime().tm_mon
     if lat is not None and lat < 0:          # southern hemisphere: seasons flip
         m = (m + 5) % 12 + 1
     return {12: "winter", 1: "winter", 2: "winter", 3: "spring", 4: "spring", 5: "spring",
@@ -295,14 +342,21 @@ def season(lat):
 
 
 def get_background(weather):
-    """Which background set to show: by season (default) or by weather."""
+    """Background set: holiday theme (default), plain season, or weather."""
     if os.environ.get("DEMO_BG"):
         return os.environ["DEMO_BG"]
-    if cfg.get("background_mode") == "weather":
+    mode = cfg.get("background_mode", "holiday")
+    if mode == "weather":
         return weather["scene"] if weather else "clear-day"
+    if mode != "season":
+        h = holiday()
+        if h:
+            return h
     is_day = weather["is_day"] if weather and "is_day" in weather else 6 <= time.localtime().tm_hour < 18
     lat = _loc[0] if _loc else None
     return season(lat) + ("" if is_day else "-night")
+
+
 _pexels_cache = {}
 
 
@@ -491,7 +545,13 @@ async def watch_tv(url, launch_now):
                 print(f"  TV foreground app: {app}  (power: {power})")
                 last_app = app
             now = time.time()
-            if power != "Active" or app not in idle_apps:
+            screensaver = bool(app) and "screensaver" in app.lower()
+            if screensaver and not launched and power == "Active":
+                # LG's screen saver means the TV is idle: open our page on top of it right away
+                print(f"  LG screen saver is on ({app}); opening ambient screen over it: {url}")
+                await client.launch_app_with_params("com.webos.app.browser", {"target": url})
+                launched, launch_now = True, False
+            if power != "Active" or app not in idle_apps and not screensaver:
                 idle_since, launched = None, False
             else:
                 idle_since = idle_since or now
@@ -526,14 +586,15 @@ def main():
     elif not cfg.get("spotify_refresh_token"):
         print(f"Spotify: log in once at http://127.0.0.1:{port}/spotify")
     if not cfg.get("pexels_api_key") and not CLIPS_DIR.exists():
-        print("Nature clips: none set up yet, so drawn weather scenes are shown (see README).")
+        print("Nature clips: none set up yet, so drawn holiday/season scenes are shown (see README).")
     if DEMO:
         print("Demo mode: sample data, TV not contacted. Ctrl+C to stop.")
         while True:
             time.sleep(3600)
     if not TV_KEY.exists():
         sys.exit(f"No TV key at {TV_KEY}. Run lgtv_setup.py first.")
-    print(f"Watching the TV: the ambient screen opens after {cfg['idle_minutes']} min on the home screen. Ctrl+C to stop.")
+    print(f"Watching the TV: the ambient screen opens after {cfg['idle_minutes']} min on the home screen, "
+          "or as soon as LG's screen saver starts. Ctrl+C to stop.")
     asyncio.run(watch_tv(url, "--now" in sys.argv))
 
 

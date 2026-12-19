@@ -173,21 +173,33 @@ const SKIES = {
   spring:        ["#7fb4e6", "#c7e1f2", "#f6dfe8"],
   autumn:        ["#3f5f86", "#c9875a", "#e8b77a"],
   "snow-night":  ["#050a1a", "#132042", "#2b3a5e"],
+  lights:        ["#0a1f3d", "#123a5c", "#1f5a5a"],
+  fireworks:     ["#02030d", "#0a0f2e", "#1a1f4d"],
+  hearts:        ["#e8577e", "#f28aa5", "#fbc6d4"],
+  halloween:     ["#1a0b2e", "#4a1d5e", "#c2531c"],
+  harvest:       ["#5a2a12", "#b5562a", "#f0a04b"],
 };
 /* seasonal sets reuse the drawn scenes */
-const DRAWN = { winter: "snow", "winter-night": "snow-night", summer: "clear-day",
+const DRAWN = { christmas: "lights", newyear: "fireworks", july4: "fireworks", valentine: "hearts",
+  thanksgiving: "harvest", winter: "snow", "winter-night": "snow-night", summer: "clear-day",
   "spring-night": "clear-night", "summer-night": "clear-night", "autumn-night": "clear-night" };
 function resize() { cv.width = innerWidth; cv.height = innerHeight; }
 addEventListener("resize", resize); resize();
 
 function makeParts(s) {
-  const W = cv.width, H = cv.height, n = { rain: 220, storm: 260, snow: 160, "snow-night": 160, "clear-night": 180, cloudy: 7, fog: 6, "clear-day": 5, spring: 70, autumn: 60 }[s] || 0;
+  const W = cv.width, H = cv.height, n = { rain: 220, storm: 260, snow: 160, "snow-night": 160, "clear-night": 180, cloudy: 7, fog: 6, "clear-day": 5, spring: 70, autumn: 60, lights: 90, fireworks: 0, hearts: 40, halloween: 45, harvest: 55 }[s] || 0;
   return Array.from({ length: n }, () => ({
     x: Math.random() * W, y: Math.random() * H,
-    v: s === "snow" || s === "snow-night" ? 0.6 + Math.random() * 1.4 : s === "spring" || s === "autumn" ? 0.7 + Math.random() * 1.1 : s === "rain" || s === "storm" ? 14 + Math.random() * 10 : 0.15 + Math.random() * 0.35,
-    r: s === "snow" || s === "snow-night" ? 1.5 + Math.random() * 3 : s === "spring" || s === "autumn" ? 5 + Math.random() * 7 : s === "clear-night" ? Math.random() * 1.6 + .3 : 120 + Math.random() * 220,
+    v: s === "hearts" ? 0.5 + Math.random() * 0.9 : s === "lights" || s === "halloween" || s === "harvest" ? 0.1 + Math.random() * 0.4
+     : s === "snow" || s === "snow-night" ? 0.6 + Math.random() * 1.4 : s === "spring" || s === "autumn" ? 0.7 + Math.random() * 1.1 : s === "rain" || s === "storm" ? 14 + Math.random() * 10 : 0.15 + Math.random() * 0.35,
+    r: s === "hearts" ? 10 + Math.random() * 18 : s === "lights" ? 14 + Math.random() * 40 : s === "halloween" || s === "harvest" ? 8 + Math.random() * 26
+     : s === "snow" || s === "snow-night" ? 1.5 + Math.random() * 3 : s === "spring" || s === "autumn" ? 5 + Math.random() * 7 : s === "clear-night" ? Math.random() * 1.6 + .3 : 120 + Math.random() * 220,
     p: Math.random() * Math.PI * 2,
-    c: s === "autumn" ? ["#d9622b", "#e8a33d", "#b8401f", "#f2c14e"][Math.floor(Math.random() * 4)]
+    c: s === "lights" ? ["#ff3b3b", "#3bff7a", "#ffd23b", "#3bb4ff", "#ff7af0", "#ffffff"][Math.floor(Math.random() * 6)]
+     : s === "halloween" ? ["#ff7a1a", "#ffb03b", "#b04bff"][Math.floor(Math.random() * 3)]
+     : s === "harvest" ? ["#ffb347", "#ffd27a", "#ff8c42"][Math.floor(Math.random() * 3)]
+     : s === "hearts" ? ["#ffffff", "#ffe0ea", "#ff4d7a", "#c9184a"][Math.floor(Math.random() * 4)]
+     : s === "autumn" ? ["#d9622b", "#e8a33d", "#b8401f", "#f2c14e"][Math.floor(Math.random() * 4)]
                       : ["#f7c6d9", "#fbe0ea", "#f2a7c3"][Math.floor(Math.random() * 3)],
   }));
 }
@@ -258,6 +270,89 @@ function loop(t = 0) {
       ctx.restore();
     }
     ctx.globalAlpha = 1;
+  }
+  if (s === "lights" || s === "halloween" || s === "harvest") {   // glowing bokeh, twinkling
+    if (s === "halloween") {                                        // big orange moon
+      const mg = ctx.createRadialGradient(W * .38, H * .25, 0, W * .38, H * .25, H * .16);
+      mg.addColorStop(0, "#ffe6a8"); mg.addColorStop(.6, "#ffb84d"); mg.addColorStop(1, "rgba(255,150,40,0)");
+      ctx.fillStyle = mg; ctx.fillRect(0, 0, W, H);
+    }
+    ctx.globalCompositeOperation = "lighter";
+    for (const p of parts) {
+      p.p += .02 + p.v * .02; p.y -= p.v; p.x += Math.sin(p.p * .5) * .3;
+      if (p.y < -p.r) { p.y = H + p.r; p.x = Math.random() * W; }
+      const a = (s === "lights" ? .45 : .25) + .4 * Math.abs(Math.sin(p.p));
+      const bg = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r);
+      bg.addColorStop(0, p.c); bg.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.globalAlpha = a; ctx.fillStyle = bg; ctx.fillRect(p.x - p.r, p.y - p.r, p.r * 2, p.r * 2);
+    }
+    ctx.globalAlpha = 1; ctx.globalCompositeOperation = "source-over";
+    if (s === "lights") {                                           // strings of colored bulbs across the top
+      const cols = ["#ff3b3b", "#3bff7a", "#ffd23b", "#3bb4ff", "#ff7af0"];
+      for (let row = 0; row < 3; row++) {
+        const y0 = H * (.04 + row * .07), sag = H * .05, n = 22;
+        ctx.strokeStyle = "rgba(20,40,20,.9)"; ctx.lineWidth = 2; ctx.beginPath();
+        for (let i = 0; i <= 60; i++) { const x = W * i / 60, y = y0 + sag * Math.sin(Math.PI * ((x * 3 / W) % 1)); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }
+        ctx.stroke();
+        ctx.globalCompositeOperation = "lighter";
+        for (let i = 0; i < n; i++) {
+          const x = W * (i + .5 + row * .33) / n, y = y0 + sag * Math.sin(Math.PI * ((x * 3 / W) % 1)) + 8;
+          const c = cols[(i + row * 2) % cols.length];
+          const tw = .55 + .45 * Math.abs(Math.sin(t / 700 + i * 1.7 + row));
+          const lg = ctx.createRadialGradient(x, y, 0, x, y, 26);
+          lg.addColorStop(0, "#ffffff"); lg.addColorStop(.18, c); lg.addColorStop(1, "rgba(0,0,0,0)");
+          ctx.globalAlpha = tw; ctx.fillStyle = lg; ctx.fillRect(x - 26, y - 26, 52, 52);
+        }
+        ctx.globalAlpha = 1; ctx.globalCompositeOperation = "source-over";
+      }
+      // light snow over the lights
+      if (!loop.snow) loop.snow = Array.from({ length: 90 }, () => ({ x: Math.random() * W, y: Math.random() * H, v: .5 + Math.random(), r: 1 + Math.random() * 2.2, p: Math.random() * 6 }));
+      ctx.fillStyle = "rgba(255,255,255,.8)";
+      for (const f of loop.snow) {
+        f.p += .01; f.y += f.v; f.x += Math.sin(f.p) * .5;
+        if (f.y > H) { f.y = -5; f.x = Math.random() * W; }
+        ctx.beginPath(); ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+    if (s === "harvest") {                                          // a few falling leaves too
+      if (!loop.leaves) loop.leaves = Array.from({ length: 30 }, () => ({ x: Math.random() * W, y: Math.random() * H, v: .6 + Math.random(), r: 6 + Math.random() * 7, p: Math.random() * 6,
+        c: ["#c0392b", "#e67e22", "#f1c40f", "#a04000"][Math.floor(Math.random() * 4)] }));
+      for (const f of loop.leaves) {
+        f.p += .015; f.y += f.v; f.x += Math.sin(f.p) * 1.2;
+        if (f.y > H + 20) { f.y = -20; f.x = Math.random() * W; }
+        ctx.save(); ctx.translate(f.x, f.y); ctx.rotate(f.p * 2); ctx.fillStyle = f.c;
+        ctx.beginPath(); ctx.ellipse(0, 0, f.r, f.r * .45, 0, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+      }
+    }
+  }
+  if (s === "hearts") {                                             // hearts drifting upward
+    for (const p of parts) {
+      p.p += .02; p.y -= p.v; p.x += Math.sin(p.p) * .6;
+      if (p.y < -40) { p.y = H + 40; p.x = Math.random() * W; }
+      ctx.save(); ctx.translate(p.x, p.y); ctx.scale(p.r / 16, p.r / 16); ctx.globalAlpha = .75; ctx.fillStyle = p.c;
+      ctx.beginPath(); ctx.moveTo(0, 5); ctx.bezierCurveTo(-16, -6, -8, -18, 0, -9); ctx.bezierCurveTo(8, -18, 16, -6, 0, 5); ctx.fill();
+      ctx.restore();
+    }
+    ctx.globalAlpha = 1;
+  }
+  if (s === "fireworks") {                                          // bursts of colored sparks
+    if (!loop.sparks) loop.sparks = [];
+    if (Math.random() < .05 && loop.sparks.length < 900) {
+      const cx = W * (.15 + Math.random() * .7), cy = H * (.12 + Math.random() * .4);
+      const col = ["#ff4d4d", "#ffd84d", "#4dff88", "#4dc3ff", "#d94dff", "#ffffff"][Math.floor(Math.random() * 6)];
+      for (let i = 0; i < 70; i++) {
+        const ang = Math.random() * Math.PI * 2, sp = 1.5 + Math.random() * 4.5;
+        loop.sparks.push({ x: cx, y: cy, vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp, life: 60 + Math.random() * 30, c: col });
+      }
+    }
+    ctx.globalCompositeOperation = "lighter";
+    loop.sparks = loop.sparks.filter(k => k.life > 0);
+    for (const k of loop.sparks) {
+      k.x += k.vx; k.y += k.vy; k.vy += .05; k.vx *= .985; k.vy *= .985; k.life--;
+      ctx.globalAlpha = Math.min(1, k.life / 40); ctx.fillStyle = k.c;
+      ctx.beginPath(); ctx.arc(k.x, k.y, 2.2, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.globalAlpha = 1; ctx.globalCompositeOperation = "source-over";
   }
   if (s === "snow" || s === "snow-night") {
     ctx.fillStyle = "rgba(255,255,255,.85)";
