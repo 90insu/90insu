@@ -96,7 +96,7 @@ setInterval(tickClock, 1000);
 
 /* ---------- weather ---------- */
 const ICONS = { "clear-day": "☀️", "clear-night": "🌙", cloudy: "☁️", fog: "🌫️", rain: "🌧️", snow: "❄️", storm: "⛈️" };
-let scene = null;          // current weather scene, e.g. "rain"
+let scene = null;          // current background set, e.g. "winter" or "winter-night"
 
 function showWeather(w) {
   if (!w) return;
@@ -106,7 +106,9 @@ function showWeather(w) {
   $("w-desc").textContent = w.desc;
   $("w-meta").textContent = `H ${Math.round(w.high)}°  L ${Math.round(w.low)}°  ·  Feels ${Math.round(w.feels)}°`;
   $("w-place").textContent = w.place || "";
-  if (w.scene !== scene) { scene = w.scene; setScene(scene); }
+}
+function showBackground(bg) {
+  if (bg && bg !== scene) { scene = bg; setScene(scene); }
 }
 
 /* ---------- music ---------- */
@@ -154,7 +156,7 @@ async function setScene(s) {
 }
 video.addEventListener("playing", () => { video.classList.add("on"); stopCanvas(); });
 video.addEventListener("error", () => { video.classList.remove("on"); startCanvas(clipFor); $("credit").textContent = ""; });
-// pick a different clip for the same weather every 15 minutes
+// pick a different clip from the same set every 15 minutes
 setInterval(() => { if (clipFor && Date.now() - clipSince > 15 * 60e3) setScene(clipFor); }, 60e3);
 
 /* drawn scenes: sky gradient + particles, kept light for a TV CPU */
@@ -168,20 +170,29 @@ const SKIES = {
   rain:          ["#243241", "#3e5164", "#5f7183"],
   snow:          ["#7c8ea3", "#b3c2d1", "#e4eaf0"],
   storm:         ["#0f141c", "#1f2a38", "#36424f"],
+  spring:        ["#7fb4e6", "#c7e1f2", "#f6dfe8"],
+  autumn:        ["#3f5f86", "#c9875a", "#e8b77a"],
+  "snow-night":  ["#050a1a", "#132042", "#2b3a5e"],
 };
+/* seasonal sets reuse the drawn scenes */
+const DRAWN = { winter: "snow", "winter-night": "snow-night", summer: "clear-day",
+  "spring-night": "clear-night", "summer-night": "clear-night", "autumn-night": "clear-night" };
 function resize() { cv.width = innerWidth; cv.height = innerHeight; }
 addEventListener("resize", resize); resize();
 
 function makeParts(s) {
-  const W = cv.width, H = cv.height, n = { rain: 220, storm: 260, snow: 160, "clear-night": 180, cloudy: 7, fog: 6, "clear-day": 5 }[s] || 0;
+  const W = cv.width, H = cv.height, n = { rain: 220, storm: 260, snow: 160, "snow-night": 160, "clear-night": 180, cloudy: 7, fog: 6, "clear-day": 5, spring: 70, autumn: 60 }[s] || 0;
   return Array.from({ length: n }, () => ({
     x: Math.random() * W, y: Math.random() * H,
-    v: s === "snow" ? 0.6 + Math.random() * 1.4 : s === "rain" || s === "storm" ? 14 + Math.random() * 10 : 0.15 + Math.random() * 0.35,
-    r: s === "snow" ? 1.5 + Math.random() * 3 : s === "clear-night" ? Math.random() * 1.6 + .3 : 120 + Math.random() * 220,
+    v: s === "snow" || s === "snow-night" ? 0.6 + Math.random() * 1.4 : s === "spring" || s === "autumn" ? 0.7 + Math.random() * 1.1 : s === "rain" || s === "storm" ? 14 + Math.random() * 10 : 0.15 + Math.random() * 0.35,
+    r: s === "snow" || s === "snow-night" ? 1.5 + Math.random() * 3 : s === "spring" || s === "autumn" ? 5 + Math.random() * 7 : s === "clear-night" ? Math.random() * 1.6 + .3 : 120 + Math.random() * 220,
     p: Math.random() * Math.PI * 2,
+    c: s === "autumn" ? ["#d9622b", "#e8a33d", "#b8401f", "#f2c14e"][Math.floor(Math.random() * 4)]
+                      : ["#f7c6d9", "#fbe0ea", "#f2a7c3"][Math.floor(Math.random() * 3)],
   }));
 }
 function startCanvas(s) {
+  s = DRAWN[s] || s;
   cv.style.display = "";
   if (s !== curScene || !raf) { curScene = s; parts = makeParts(s); }
   if (!raf) loop();
@@ -237,7 +248,18 @@ function loop(t = 0) {
       if (flash > 0) { ctx.fillStyle = `rgba(220,230,255,${flash / 14})`; ctx.fillRect(0, 0, W, H); flash--; }
     }
   }
-  if (s === "snow") {
+  if (s === "spring" || s === "autumn") {          // drifting petals / leaves
+    for (const p of parts) {
+      p.p += .015; p.y += p.v; p.x += Math.sin(p.p) * 1.2 + .3;
+      if (p.y > H + 20) { p.y = -20; p.x = Math.random() * W; }
+      ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.p * 2);
+      ctx.fillStyle = p.c; ctx.globalAlpha = .85;
+      ctx.beginPath(); ctx.ellipse(0, 0, p.r, p.r * (s === "spring" ? .6 : .45), 0, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    }
+    ctx.globalAlpha = 1;
+  }
+  if (s === "snow" || s === "snow-night") {
     ctx.fillStyle = "rgba(255,255,255,.85)";
     for (const p of parts) {
       p.p += .01; p.y += p.v; p.x += Math.sin(p.p) * .6;
@@ -254,7 +276,7 @@ async function poll() {
     const s = await r.json();
     showWeather(s.weather);
     showMusic(s.music);
-    if (!scene && !s.weather) { scene = "clear-day"; setScene(scene); }
+    showBackground(s.background || "clear-day");
   } catch (e) { /* server briefly unreachable; try again next round */ }
 }
 poll();

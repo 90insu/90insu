@@ -6,8 +6,8 @@ full-screen page on it with:
 - the time and date
 - local weather (location detected from your internet connection; Open-Meteo, no key)
 - the Spotify track that is playing on your account, with album art and progress
-- a nature clip matching the weather (rain, snow, clear, fog, storm, night),
-  or a drawn animated scene when no clip is available
+- a nature clip for the current season (spring, summer, autumn, winter), with
+  night versions after dark, or a drawn animated scene when no clip is available
 
 LG does not let apps replace its real screen saver without rooting the TV, so
 this runs as a page in the TV's web browser. Your PC has to be on and running
@@ -63,14 +63,18 @@ method that works without one.
 
 ## 5. Nature clips (pick one or both)
 
-- **Your own videos:** create folders next to `ambient.py` named after the
-  weather (`clips\rain`, `clips\snow`, `clips\clear-day`, `clips\clear-night`,
-  `clips\cloudy`, `clips\fog`, `clips\storm`, plus `clips\clear` for day or
-  night and `clips\any` as a catch-all). Drop `.mp4` files in them; 1080p
-  H.264 plays best on the TV.
+Backgrounds follow the season (flipped automatically south of the equator),
+with a night version after dark. To go back to weather-based clips, set
+`"background_mode": "weather"`.
+
+- **Your own videos:** create folders next to `ambient.py` named
+  `clips\spring`, `clips\summer`, `clips\autumn`, `clips\winter`. Optionally
+  add night versions (`clips\winter-night` and so on) and `clips\any` as a
+  catch-all. Drop `.mp4` files in them; 1080p H.264 plays best on the TV. When
+  a night folder is empty, the day folder is used.
 - **Automatic from Pexels (free):** get an API key at https://www.pexels.com/api/
   and put it in `"pexels_api_key"`. The script searches for clips such as
-  "rain on leaves" or "snowfall forest" for the current weather, and shows a
+  "cherry blossom", "autumn leaves forest" or "winter night snow", and shows a
   credit line as Pexels asks.
 
 Your own folders win when both are set up. With neither, it shows drawn
@@ -82,6 +86,7 @@ animated scenes.
 |---|---|---|
 | `idle_minutes` | 5 | minutes on the home screen before the page opens |
 | `units` | `fahrenheit` | or `celsius` |
+| `background_mode` | `season` | `season` or `weather` |
 | `location_override` | `""` | `"37.56,-122.32"` if the IP location is wrong |
 | `idle_apps` | home, launcher, screensaver | TV apps that count as idle; the console prints the app name the TV reports |
 | `port` | 8765 | change if something else uses it (and update the Spotify redirect URI) |

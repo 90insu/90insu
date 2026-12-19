@@ -2,7 +2,7 @@
 """Ambient screen for an LG webOS TV, driven from your PC.
 
 - Serves a full-screen page (clock, local weather, Spotify now-playing,
-  a nature clip matching the weather) at http://<this PC>:8765/
+  a seasonal nature clip) at http://<this PC>:8765/
 - Watches the TV; when it has sat on the home screen for `idle_minutes`,
   opens that page in the TV's web browser.
 
@@ -46,6 +46,7 @@ DEFAULTS = {
     "spotify_client_id": "",          # from developer.spotify.com, see README
     "pexels_api_key": "",             # optional, from pexels.com/api, for nature clips
     "location_override": "",          # optional "lat,lon" if IP location is wrong
+    "background_mode": "season",      # "season" (spring/summer/autumn/winter, day/night) or "weather"
     # foreground apps that count as "TV is idle"
     "idle_apps": ["com.webos.app.home", "com.webos.app.launcher", "com.webos.app.screensaver"],
 }
@@ -163,6 +164,7 @@ def get_weather():
             "temp": c["temperature_2m"], "feels": c["apparent_temperature"],
             "high": d["temperature_2m_max"][0], "low": d["temperature_2m_min"][0],
             "desc": WMO.get(code, "—"), "scene": scene_for(code, c["is_day"]), "place": place,
+            "is_day": bool(c["is_day"]),
         }
         _weather["at"] = time.time()
     except Exception as e:
@@ -197,39 +199,68 @@ def spotify_token(params):
             save_config(cfg)
 
 
+_sp_status = {"last": None}
+
+
+def sp_status(msg):
+    """Print Spotify's state to the console only when it changes."""
+    if msg != _sp_status["last"]:
+        print(f"  Spotify: {msg}")
+        _sp_status["last"] = msg
+
+
 def get_music():
     if DEMO:
         return {"title": "Weightless", "artist": "Marconi Union", "art": "", "playing": True,
                 "progress": 95_000, "duration": 480_000}
+    if not cfg.get("spotify_client_id"):
+        sp_status(f"not set up (no spotify_client_id in {CONFIG})")
+        return None
     if not cfg.get("spotify_refresh_token"):
+        sp_status(f"not logged in yet; open http://127.0.0.1:{cfg['port']}/spotify on this PC")
         return None
     try:
         if time.time() > _sp["exp"]:
-            spotify_token({"grant_type": "refresh_token", "refresh_token": cfg["spotify_refresh_token"]})
-        req = urllib.request.Request("https://api.spotify.com/v1/me/player/currently-playing?additional_types=episode",
+            try:
+                spotify_token({"grant_type": "refresh_token", "refresh_token": cfg["spotify_refresh_token"]})
+            except urllib.error.HTTPError as e:
+                sp_status(f"login expired or revoked (HTTP {e.code}); open http://127.0.0.1:{cfg['port']}/spotify to log in again")
+                return None
+        # /me/player (not /currently-playing) also tells us which device is playing
+        req = urllib.request.Request("https://api.spotify.com/v1/me/player?additional_types=episode",
                                      headers={"Authorization": "Bearer " + _sp["access"]})
         with urllib.request.urlopen(req, timeout=8) as r:
             if r.status == 204:
+                sp_status("connected, but Spotify reports nothing playing on any device")
                 return None
             j = json.loads(r.read() or b"null")
         item = j and j.get("item")
+        device = (j or {}).get("device") or {}
+        where = f"{device.get('name', '?')} ({device.get('type', '?')})"
         if not item:
+            sp_status(f"connected; {where} is active but Spotify gives no track info "
+                      f"(type: {(j or {}).get('currently_playing_type')}, e.g. an ad or private session)")
             return None
         if item.get("type") == "episode":
             artist, images = item.get("show", {}).get("name", ""), item.get("images") or item.get("show", {}).get("images", [])
         else:
             artist, images = ", ".join(a["name"] for a in item.get("artists", [])), item.get("album", {}).get("images", [])
+        playing = bool(j.get("is_playing"))
+        sp_status(f"{'playing' if playing else 'paused'} \"{item.get('name', '')}\" on {where}")
         return {"title": item.get("name", ""), "artist": artist,
-                "art": images[0]["url"] if images else "", "playing": bool(j.get("is_playing")),
+                "art": images[0]["url"] if images else "", "playing": playing,
                 "progress": j.get("progress_ms") or 0, "duration": item.get("duration_ms") or 0}
     except urllib.error.HTTPError as e:
         if e.code == 401:
             _sp["exp"] = 0
-        elif e.code == 400:
-            print("  Spotify login expired; open http://127.0.0.1:%d/spotify to log in again" % cfg["port"])
+        try:
+            detail = json.loads(e.read()).get("error", {}).get("message", "")
+        except Exception:
+            detail = ""
+        sp_status(f"API error HTTP {e.code} {detail}".strip())
         return None
     except Exception as e:
-        print(f"  Spotify error: {e}")
+        sp_status(f"error: {e}")
         return None
 
 
@@ -242,8 +273,36 @@ PEXELS_QUERIES = {
     "rain": ["rain on leaves", "rain forest", "rain window nature", "rain lake"],
     "snow": ["snowfall forest", "snowy mountains", "snow falling trees"],
     "storm": ["thunderstorm lightning", "storm clouds timelapse", "stormy sea"],
+    "spring": ["cherry blossom", "spring flowers meadow", "blooming trees", "spring forest stream"],
+    "spring-night": ["cherry blossom night", "spring night stars", "night garden"],
+    "summer": ["summer beach waves", "green forest sunlight", "summer meadow", "tropical ocean"],
+    "summer-night": ["summer night fireflies", "starry sky summer", "warm night lake"],
+    "autumn": ["autumn leaves forest", "fall foliage", "autumn lake", "falling leaves"],
+    "autumn-night": ["autumn night moon", "foggy autumn night", "full moon trees"],
+    "winter": ["snowy forest", "snowfall", "winter mountains snow", "frozen lake"],
+    "winter-night": ["winter night snow", "northern lights", "snowy cabin night"],
 }
-FALLBACK_DIR = {"clear-day": "clear", "clear-night": "clear"}
+FALLBACK_DIR = {"clear-day": "clear", "clear-night": "clear", "spring-night": "spring",
+                "summer-night": "summer", "autumn-night": "autumn", "winter-night": "winter"}
+
+
+def season(lat):
+    m = time.localtime().tm_mon
+    if lat is not None and lat < 0:          # southern hemisphere: seasons flip
+        m = (m + 5) % 12 + 1
+    return {12: "winter", 1: "winter", 2: "winter", 3: "spring", 4: "spring", 5: "spring",
+            6: "summer", 7: "summer", 8: "summer"}.get(m, "autumn")
+
+
+def get_background(weather):
+    """Which background set to show: by season (default) or by weather."""
+    if os.environ.get("DEMO_BG"):
+        return os.environ["DEMO_BG"]
+    if cfg.get("background_mode") == "weather":
+        return weather["scene"] if weather else "clear-day"
+    is_day = weather["is_day"] if weather and "is_day" in weather else 6 <= time.localtime().tm_hour < 18
+    lat = _loc[0] if _loc else None
+    return season(lat) + ("" if is_day else "-night")
 _pexels_cache = {}
 
 
@@ -321,7 +380,8 @@ class Handler(BaseHTTPRequestHandler):
         if u.path in ("/", "/index.html"):
             return self.send(200, (HERE / "dashboard.html").read_bytes(), "text/html; charset=utf-8")
         if u.path == "/api/state":
-            return self.send(200, {"weather": get_weather(), "music": get_music()})
+            w = get_weather()
+            return self.send(200, {"weather": w, "music": get_music(), "background": get_background(w)})
         if u.path == "/api/clip":
             return self.send(200, get_clip(q.get("scene", "clear-day")))
         if u.path.startswith("/clips/"):
