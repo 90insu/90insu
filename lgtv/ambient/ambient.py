@@ -435,7 +435,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, (HERE / "dashboard.html").read_bytes(), "text/html; charset=utf-8")
         if u.path == "/api/state":
             w = get_weather()
-            return self.send(200, {"weather": w, "music": get_music(), "background": get_background(w)})
+            music = get_music()
+            # when the card can't show, tell the TV why (except plain "nothing playing")
+            last = _sp_status["last"] or ""
+            note = None if music or DEMO or "nothing playing" in last else last
+            return self.send(200, {"weather": w, "music": music, "music_note": note,
+                                   "background": get_background(w)})
         if u.path == "/api/clip":
             return self.send(200, get_clip(q.get("scene", "clear-day")))
         if u.path.startswith("/clips/"):

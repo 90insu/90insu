@@ -44,6 +44,8 @@
   #m-fill { height: 100%; width: 0; background: #1ed760; }
   #music.paused #m-fill { background: rgba(255,255,255,.6); }
 
+  #m-note { position: absolute; right: 5vw; bottom: 3vh; max-width: 40vw; text-align: right;
+    font-size: 1.05vw; opacity: .7; text-shadow: 0 1px 6px rgba(0,0,0,.8); }
   #credit { position: fixed; left: 5vw; top: 4vh; font-size: .9vw; opacity: .45; }
 </style>
 </head>
@@ -52,6 +54,7 @@
 <video id="bg-video" muted loop playsinline autoplay></video>
 <div id="shade"></div>
 <div id="credit"></div>
+<div id="m-note"></div>
 
 <div id="ui">
   <div id="clock" class="card">
@@ -371,6 +374,7 @@ async function poll() {
     const s = await r.json();
     showWeather(s.weather);
     showMusic(s.music);
+    $("m-note").textContent = s.music_note ? "Spotify: " + s.music_note : "";
     showBackground(s.background || "clear-day");
   } catch (e) { /* server briefly unreachable; try again next round */ }
 }
