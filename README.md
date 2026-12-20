@@ -18,6 +18,12 @@ With over 10 years of engineering experience across global Tier 1 suppliers and 
 
 ---
 
+### 🚀 Projects
+
+* 📺 **[LG TV Ambient Screen](https://github.com/90insu/lg-tv-ambient-screen):** Turns an idle LG webOS TV into an ambient display (clock, local weather, Spotify now-playing, holiday-themed backgrounds), driven from a PC over the TV's network control API. Worked around a firmware change that blacklists the pairing certificate used by open-source webOS clients, and verified each change against a simulated TV. *(Python, asyncio, WebSockets, HTML/Canvas)*
+
+---
+
 ### 👨‍💻 About Me
 
 * 🛡️ **Senior System Safety Engineer at General Motors**, leading SDV MCU hardware safety concepts and diagnostic coverage, while pioneering AI-driven workflows to automate safety verification and requirements traceability.
